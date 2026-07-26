@@ -27,6 +27,11 @@
     text-shadow:0 1px 2px rgba(0,0,0,.35);white-space:nowrap}
   .pill b{font-size:17px;margin-left:4px}
   #comboPill{transition:transform .12s ease, background .2s}
+  #sndBtn{margin:0;color:#fff;box-shadow:none;pointer-events:auto;cursor:pointer;
+    background:rgba(4,32,50,.55);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+    border:1px solid rgba(255,255,255,.22);font-size:14px;font-weight:600;padding:6px 14px}
+  #sndBtn.off{opacity:.6}
+  #sndBtn.locked{background:rgba(255,180,40,.85);border-color:#ffe9b8;color:#04283c}
   #comboPill.hot{background:rgba(255,140,40,.85);border-color:#ffd8a8;transform:scale(1.08)}
   #timeWrap{position:relative;flex:1;min-width:120px;max-width:280px;height:26px;
     background:rgba(4,32,50,.55);border:1px solid rgba(255,255,255,.22);
@@ -75,6 +80,7 @@
   <div class="pill">점수 <b id="score">0</b></div>
   <div class="pill">최고 <b id="best">0</b></div>
   <div class="pill" id="comboPill">콤보 <b id="combo">0</b></div>
+  <button type="button" class="pill" id="sndBtn" aria-label="소리 켜기/끄기">🔊</button>
   <div id="timeWrap"><div id="timeBar"></div><span id="timeTxt">60</span></div>
 </div>
 
@@ -205,19 +211,44 @@ function reset(){
   syncHUD();
 }
 
-/* ================= audio ================= */
-let AC=null, noiseBuf=null;
+/* ================= audio =================
+   iOS Safari 대응:
+   1) AudioContext는 사용자 제스처 안에서 만들고 resume까지 해야 열린다
+   2) 제스처 안에서 무음 버퍼를 한 번 재생해야 실제로 소리가 나기 시작한다
+   3) 벨소리/무음 스위치가 꺼져 있으면 WebAudio가 음소거된다
+      → navigator.audioSession.type='playback' 으로 무음 스위치를 무시하게 한다
+   4) 백그라운드에 갔다 오면 context가 suspended로 돌아간다 → 다시 resume            */
+let AC=null, noiseBuf=null, audioReady=false;
 function ac(){
   if(!AC){
     const C = window.AudioContext||window.webkitAudioContext; if(!C) return null;
+    try{ if(navigator.audioSession) navigator.audioSession.type='playback'; }catch(e){}
     AC = new C();
     const n = AC.sampleRate*0.4, b = AC.createBuffer(1,n,AC.sampleRate), d=b.getChannelData(0);
     for(let i=0;i<n;i++) d[i] = (Math.random()*2-1)*(1-i/n);
     noiseBuf = b;
   }
-  if(AC.state==='suspended') AC.resume();
+  if(AC.state!=='running'){ try{ AC.resume(); }catch(e){} }
   return AC;
 }
+/** 사용자 제스처가 있을 때마다 오디오를 열어둔다 */
+function unlockAudio(){
+  if(audioReady && AC && AC.state==='running') return;
+  const a = ac(); if(!a) return;
+  try{                                  // 무음 1샘플 재생 = iOS 잠금 해제
+    const s=a.createBufferSource();
+    s.buffer=a.createBuffer(1,1,a.sampleRate);
+    s.connect(a.destination); s.start(0);
+  }catch(e){}
+  const done = ()=>{ if(a.state==='running' && !audioReady){ audioReady=true; syncSound(); } };
+  done();
+  if(a.state!=='running'){ try{ a.resume().then(done).catch(()=>{}); }catch(e){} }
+}
+for(const ev of ['pointerdown','touchend','mousedown','click','keydown'])
+  addEventListener(ev, unlockAudio, {capture:true, passive:true});
+document.addEventListener('visibilitychange', ()=>{
+  if(!document.hidden && AC && AC.state!=='running'){ try{ AC.resume(); }catch(e){} }
+});
 function tone(f0,f1,dur,gain=.16,type='sine'){
   if(S.muted) return; const a=ac(); if(!a) return;
   const o=a.createOscillator(), g=a.createGain();
@@ -225,7 +256,7 @@ function tone(f0,f1,dur,gain=.16,type='sine'){
   o.frequency.exponentialRampToValueAtTime(Math.max(40,f1), a.currentTime+dur);
   g.gain.setValueAtTime(gain,a.currentTime);
   g.gain.exponentialRampToValueAtTime(.0001,a.currentTime+dur);
-  o.connect(g).connect(a.destination); o.start(); o.stop(a.currentTime+dur+.02);
+  o.connect(g).connect(a.destination); o.start(0); o.stop(a.currentTime+dur+.02);
 }
 function noise(dur=.18,gain=.2,freq=900){
   if(S.muted) return; const a=ac(); if(!a||!noiseBuf) return;
@@ -233,7 +264,7 @@ function noise(dur=.18,gain=.2,freq=900){
   s.buffer=noiseBuf; f.type='lowpass'; f.frequency.value=freq;
   g.gain.setValueAtTime(gain,a.currentTime);
   g.gain.exponentialRampToValueAtTime(.0001,a.currentTime+dur);
-  s.connect(f).connect(g).connect(a.destination); s.start(); s.stop(a.currentTime+dur);
+  s.connect(f).connect(g).connect(a.destination); s.start(0); s.stop(a.currentTime+dur);
 }
 const sfxShoot = ()=>{ tone(520,180,.10,.10,'triangle'); noise(.10,.10,1500); };
 const sfxSplash= ()=>{ noise(.26,.20,1100); tone(260,120,.16,.06,'sine'); };
@@ -265,8 +296,23 @@ cvs.addEventListener('touchmove', e=>{
 addEventListener('keydown', e=>{
   if(e.code==='Space'){ e.preventDefault(); if(S.mode==='playing') shoot(); else start(); }
   else if(e.key==='r'||e.key==='R'){ start(); }
-  else if(e.key==='m'||e.key==='M'){ S.muted=!S.muted; toast(S.muted?'🔇 음소거':'🔊 소리 켜짐'); }
+  else if(e.key==='m'||e.key==='M'){ toggleSound(); }
 });
+
+/** 소리 켜기/끄기 (버튼·M키 공용). 켜는 쪽이면 오디오를 다시 열고 확인음을 낸다 */
+function toggleSound(){
+  S.muted = !S.muted;
+  if(!S.muted){ unlockAudio(); tone(880,1180,.12,.14,'triangle'); }
+  syncSound();
+  toast(S.muted ? '🔇 음소거' : '🔊 소리 켜짐');
+}
+function syncSound(){
+  const b = document.getElementById('sndBtn'); if(!b) return;
+  const locked = !S.muted && !(AC && AC.state==='running');
+  b.textContent = S.muted ? '🔇' : (locked ? '🔈 소리 켜기' : '🔊');
+  b.classList.toggle('off', S.muted);
+  b.classList.toggle('locked', locked);
+}
 
 /* ================= actions ================= */
 function shoot(){
@@ -902,19 +948,20 @@ function start(){
 }
 $('startBtn').addEventListener('click', start);
 $('againBtn').addEventListener('click', start);
+$('sndBtn').addEventListener('click', e=>{ e.stopPropagation(); toggleSound(); });
 
 if(IS_TOUCH){
   $('hint').textContent = '화면을 톡 터치하면 그 자리로 물풍선이 날아가요';
   document.querySelector('.keys').innerHTML =
     '<span class="key">👆 터치 = 조준 + 발사</span>' +
     '<span class="key">가로 화면 추천</span>' +
-    '<span class="key">끝나면 다시 하기 버튼</span>';
+    '<span class="key">🔊 버튼으로 소리</span>';
 }
 
 resize();
 S.mx = W/2; S.my = pool.y + pool.h*0.5;
 S.friends = [makeFriend()];
-syncHUD(); syncTime();
+syncHUD(); syncTime(); syncSound();
 requestAnimationFrame(frame);
 
 /* ================= 자체 검증 (?selftest 또는 #selftest) ================= */
@@ -931,6 +978,8 @@ window.__selftest = function(){
   ok('lerp 중간', Math.abs(lerp(0,10,.5)-5)<1e-9);
   ok('시간 표기 올림', fmtTime(3.2)==='4초');
   ok('시간 음수 → 0초', fmtTime(-1)==='0초');
+  ok('소리 버튼 존재', !!document.getElementById('sndBtn'));
+  ok('소리 표시 갱신 안전', (()=>{ try{ syncSound(); return true; }catch(e){ return false; } })());
   const g = makeFriend();
   g.x = pool.x - 999; g.y = pool.y - 999; clampToPool(g);
   ok('풀 밖 좌표 보정', g.x>=pool.x && g.y>=pool.y);

@@ -35,8 +35,15 @@
 ## 구성
 
 `index.html` 한 파일. 외부 의존성 없음 (Canvas 2D + WebAudio).
+그림·음악·폰트 파일이 없습니다. 캐릭터와 수영장은 코드로 그리고, 효과음은 WebAudio로 합성합니다.
 
 ## 자체 검증
 
 `index.html?selftest` 로 열면 명중 판정·경계 처리·좌표 보정 등을 검사하고 결과를 콘솔에 출력합니다.
 브라우저 콘솔에서 `__selftest()` 를 직접 호출해도 됩니다.
+
+## 라이선스
+
+MIT License — Copyright (c) 2026 Kyunghwan Kim (김경환)
+
+자유롭게 쓰고 고치고 재배포할 수 있습니다. 사본에 위 저작권 표시와 [LICENSE](LICENSE) 전문을 포함해 주세요.
